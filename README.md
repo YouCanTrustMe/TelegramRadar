@@ -21,6 +21,7 @@ own Telegram account and bot token, against its own database.
   Suppressed matches go to the quiet log and a weekly digest instead of pinging
 - An unconfirmed alert is parked and resent with backoff rather than lost
 - A daily verify job heals renamed/missing chats and warns on lost membership
+- A daily database snapshot in `data/backups`, the last 7 kept
 
 All configuration is done through the bot UI: `/radar` opens the menu
 (Keywords · Chats · Quiet · Status).

@@ -91,7 +91,7 @@ def test_messages_are_processed_in_posting_order_across_chats(db, monkeypatch, p
     assert last_seen == {"@guthrieechat": 143530, "@keydropchat": 590850}
 
 
-def test_one_failed_poll_is_not_a_warning_but_two_in_a_row_are(db, monkeypatch, processed, caplog):
+def test_one_failed_poll_is_not_a_warning_but_a_run_of_them_is(db, monkeypatch, processed, caplog):
     boom = RuntimeError("[500 RPC_CALL_FAIL]")
     _history(monkeypatch, {-1000: boom})
 
@@ -101,7 +101,8 @@ def test_one_failed_poll_is_not_a_warning_but_two_in_a_row_are(db, monkeypatch, 
     async def scenario():
         await _chats("@guthrieecs")
         with caplog.at_level(logging.INFO, logger=radar_collector.log.name):
-            await radar_collector._poll_cycle()
+            for _ in range(radar_collector._WARN_AFTER_FAILURES - 1):
+                await radar_collector._poll_cycle()
             assert warnings() == []
             await radar_collector._poll_cycle()
             assert len(warnings()) == 1

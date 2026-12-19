@@ -34,7 +34,7 @@ async def _set_last_seen(entry_id: int, msg_id: int) -> None:
 # One failed read heals itself — last_seen does not move, so the next poll picks
 # up what this one missed — and Telegram returns the odd 500 RPC_CALL_FAIL. Only
 # a chat that keeps failing is worth a warning.
-_WARN_AFTER_FAILURES = 2
+_WARN_AFTER_FAILURES = 5
 _failures: dict[int, int] = {}
 
 

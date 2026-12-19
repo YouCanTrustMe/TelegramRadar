@@ -10,6 +10,7 @@ log = logging.getLogger(__name__)
 _THROTTLE_SECONDS = 3600
 _WHITELIST_PREFIXES = (
     "src.collectors.",
+    "src.db.backup",
     "src.radar.",
     "src.dispatcher.",
     "src.scheduler",
