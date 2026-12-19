@@ -292,3 +292,21 @@ def test_a_blocked_code_stops_alerting_end_to_end(db, sent):
 
     run(scenario())
     assert len(sent) == 1
+
+
+def test_a_doubtful_code_arrives_without_sound(db, sent):
+    async def scenario():
+        chat_row, kw_rows, linked = await _setup([("code:5", "code"), ("кейс", "text")])
+
+        async def process(text, msg_id):
+            return await handlers.process_radar_message(
+                _message(text, msg_id), chat_row, keywords=kw_rows, linked_kw_ids=linked
+            )
+
+        assert await process("готов купить USDT TRC20", 1) is True
+        assert await process("KJ67V - Faceit, KMUF6 - discord", 2) is True
+        assert await process("кейс DUST2", 3) is True
+
+    run(scenario())
+    # A real code or a watched word in the same message still rings.
+    assert [c["disable_notification"] for c in sent] == [True, False, False]

@@ -11,7 +11,13 @@ from src.db.radar import (
     record_seen_codes,
 )
 from src.dispatcher.sender import SendFailed, send_to
-from src.radar.matcher import find_codes, keyword_display, match_keywords, parse_code_spec
+from src.radar.matcher import (
+    find_codes,
+    is_doubtful_code,
+    keyword_display,
+    match_keywords,
+    parse_code_spec,
+)
 from src.radar.pending import queue_alert
 
 log = logging.getLogger(__name__)
@@ -271,7 +277,10 @@ async def process_radar_message(
     reply_markup = {"inline_keyboard": keyboard}
     # Guesses at an O/0 code arrive in bursts right after the first sighting;
     # they are worth seeing, since only one guess works, but not worth a ring each.
-    silent = not passing_words and all(c in variant_of for c in passing_codes)
+    # The same goes for a "code" that is probably just a word.
+    silent = not passing_words and all(
+        c in variant_of or is_doubtful_code(c) for c in passing_codes
+    )
     try:
         await send_to(
             settings.telegram_admin_id,

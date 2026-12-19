@@ -8,10 +8,12 @@ from src.db.radar import (
     get_muted_alerts_count,
     get_radar_chats,
     get_radar_keywords,
+    get_silent_radar_chats,
 )
 from src.radar.matcher import keyword_display
 
 _PAGE_SIZE = 10
+_SILENT_THRESHOLD_HOURS = 120
 
 
 # Telegram clips a longer inline label itself, mid-word and with no ellipsis.
@@ -105,9 +107,9 @@ def _radar_list_kb(
     return InlineKeyboardMarkup(buttons)
 
 
-def _chat_label(row, kw_count: int | None = None) -> str:
+def _chat_label(row, kw_count: int | None = None, silent: bool = False) -> str:
     status = row["status"] if "status" in row.keys() else "active"
-    prefix = "⚠️ " if status != "active" else ""
+    prefix = "⚠️ " if status != "active" else "💤 " if silent else ""
     base = f"{row['title']} ({row['chat_ref']})" if row["title"] else row["chat_ref"]
     suffix = ""
     if kw_count is not None:
@@ -157,11 +159,14 @@ async def _render_chats(page: int) -> tuple[str, InlineKeyboardMarkup]:
     chat_counts: dict[int, int] = {}
     for link in links:
         chat_counts[link["chat_id"]] = chat_counts.get(link["chat_id"], 0) + 1
+    silent_ids = {r["id"] for r in await get_silent_radar_chats(_SILENT_THRESHOLD_HOURS)}
     if items:
         text = (
             f"💬 <b>Chats</b> · {len(items)}\n\n"
             f"<i>Tap a chat to link keywords · ❌ removes it and leaves.</i>"
         )
+        if silent_ids:
+            text += f"\n<i>💤 no messages for over {_SILENT_THRESHOLD_HOURS // 24} days.</i>"
     else:
         text = (
             "💬 <b>Chats</b>\n\nNothing monitored yet.\n\n"
@@ -170,7 +175,7 @@ async def _render_chats(page: int) -> tuple[str, InlineKeyboardMarkup]:
     kb = _radar_list_kb(
         items, page, "id", "radar_chat_del:", "radar_chat_add",
         "radar_chats",
-        lambda r: _chat_label(r, chat_counts.get(r["id"], 0)),
+        lambda r: _chat_label(r, chat_counts.get(r["id"], 0), r["id"] in silent_ids),
         view_prefix="radar_chat_view:",
     )
     return text, kb

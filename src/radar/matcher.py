@@ -350,6 +350,20 @@ def _looks_like_code(token: str) -> bool:
     return vowels / len(letters) < _MAX_VOWEL_RATIO
 
 
+# "TRC20", "DUST2", "60FPS", "16RHD": a word glued to a number.
+_WORD_AND_NUMBER = re.compile(r"[A-Z]+[0-9]+|[0-9]+[A-Z]+")
+
+
+def is_doubtful_code(code: str) -> bool:
+    """Whether a short code reads more like a word or a model number.
+
+    Real codes do take these shapes now and then ("TRVMX", "KMUF6"), so this may
+    only lower the volume of an alert, never drop it."""
+    if len(code) >= _ANY_CASE_MIN_LEN:
+        return False
+    return code.isalpha() or _WORD_AND_NUMBER.fullmatch(code) is not None
+
+
 def find_codes(text: str, lengths: list[int]) -> list[str]:
     """Codes of the given lengths present in the text, in order, deduplicated."""
     if not lengths:

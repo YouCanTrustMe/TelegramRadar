@@ -11,7 +11,7 @@ from src.bot.handlers import radar_chats as rch
 from src.bot.handlers import radar_common as rc
 from src.bot.handlers import radar_filters as rf
 from src.config import settings
-from src.db.base import init_db
+from src.db.base import get_db, init_db
 from src.db.radar import (
     add_radar_chat,
     add_radar_keyword,
@@ -151,3 +151,22 @@ def test_recent_senders_link_to_the_message(db):
     named = [row[0] for row in kb.inline_keyboard if "Ann" in row[0].text]
     assert named, "the sender is not listed"
     assert named[0].url == "https://t.me/kd/7"
+
+
+def test_a_chat_gone_quiet_is_marked_in_the_list(db):
+    async def scenario():
+        await add_radar_chat("@quiet", "Quiet", -1)
+        await add_radar_chat("@busy", "Busy", -2)
+        async with get_db() as conn:
+            await conn.execute(
+                "UPDATE radar_chats SET last_message_at = datetime('now', "
+                "CASE chat_ref WHEN '@quiet' THEN '-6 days' ELSE '-1 hours' END)"
+            )
+            await conn.commit()
+        return await rc._render_chats(0)
+
+    text, kb = run(scenario())
+    labels = {row[0].text for row in kb.inline_keyboard}
+    assert any(label.startswith("💤 Quiet") for label in labels)
+    assert any(label.startswith("Busy") for label in labels)
+    assert "over 5 days" in text

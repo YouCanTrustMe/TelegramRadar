@@ -9,6 +9,7 @@ from pyrogram.types import CallbackQuery, Message
 
 from src.bot.handlers.radar_chats import handle_chat_input, register_chats
 from src.bot.handlers.radar_common import (
+    _SILENT_THRESHOLD_HOURS,
     _radar_main_kb,
     _render_chats,
     _render_keywords,
@@ -32,7 +33,6 @@ from src.db.radar import (
 )
 from src.radar.matcher import keyword_display
 
-_SILENT_THRESHOLD_HOURS = 120
 _STATUS_MARK = {"muted": " 🔇", "failed": " ⚠️"}
 
 log = logging.getLogger(__name__)

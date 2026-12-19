@@ -13,7 +13,8 @@ own Telegram account and bot token, against its own database.
   normalization (NFKC, homoglyphs, stretched letters, separators)
 - Catches drop codes by shape rather than spelling: a `code:` keyword matches any
   uppercase alphanumeric token of a given length (`F3QK5`, `EK6WCVEG2GKMFEJSD`),
-  and each code alerts once — a repost inside the dedup window stays quiet
+  and each code alerts once — a repost inside the dedup window stays quiet, and
+  one that reads more like a word (`TRC20`) arrives without sound
 - Alerts the admin over the Bot API with the matched keyword, author, link and an
   expandable quote of the message; codes render tap-to-copy
 - Per keyword×chat sender filters: mute a sender, or alert only from an allowlist.

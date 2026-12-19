@@ -15,7 +15,12 @@ from src.db.radar import (
     record_seen_codes,
 )
 from src.db.base import get_db
-from src.radar.matcher import find_codes, format_code_spec, parse_code_spec
+from src.radar.matcher import (
+    find_codes,
+    format_code_spec,
+    is_doubtful_code,
+    parse_code_spec,
+)
 
 
 async def _backdate(code: str, days: int) -> None:
@@ -342,3 +347,13 @@ def test_blocking_does_not_disturb_the_repeat_counter(db):
         assert await count_repeat_codes() == 0
 
     run(scenario())
+
+
+@pytest.mark.parametrize("code, doubtful", [
+    ("TRC20", True), ("DUST2", True), ("60FPS", True), ("16RHD", True),
+    ("SKINS", True), ("KKKKK", True),
+    ("K7VSQ", False), ("8U6LH", False), ("M3KRA", False), ("L1C99", False),
+    ("WIBUSZXBHX", False),
+])
+def test_doubtful_codes_are_words_and_model_numbers(code, doubtful):
+    assert is_doubtful_code(code) is doubtful
