@@ -33,6 +33,29 @@ def _kind(row) -> str:
     return row["kind"] if "kind" in row.keys() and row["kind"] else "text"
 
 
+def message_text(message) -> str:
+    return str(message.text or message.caption or "")
+
+
+def _local_ts(dt) -> str:
+    if not dt:
+        return "—"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(ZoneInfo(settings.radar_timezone)).strftime("%d-%m %H:%M")
+
+
+def _match_words(text: str, keywords: list[str]) -> list[str]:
+    return match_keywords(
+        text,
+        keywords,
+        leet=settings.radar_match_leet,
+        fuzzy=settings.radar_match_fuzzy,
+        translit=settings.radar_match_translit,
+        merge_min_len=settings.radar_match_merge_min_len,
+    )
+
+
 async def process_radar_message(
     message,
     chat_row,
@@ -41,10 +64,13 @@ async def process_radar_message(
     linked_kw_ids: set[int],
     modes: dict[tuple[int, int], str] | None = None,
     rules: dict[tuple[int, int, int], str] | None = None,
+    previous_text: str | None = None,
 ) -> bool:
+    """Alert on a message. `previous_text` marks an edit: whatever already matched
+    before it has been dealt with, so only what the edit added counts."""
     modes = modes or {}
     rules = rules or {}
-    text = str(message.text or message.caption or "")
+    text = message_text(message)
     sender_chat = getattr(message, "sender_chat", None)
     from_user = message.from_user
     auto_fwd = getattr(message, "is_automatic_forward", None)
@@ -70,14 +96,10 @@ async def process_radar_message(
         return False
     code_rows = [row for row in linked if _kind(row) == "code"]
     text_keywords = [row["keyword"] for row in linked if _kind(row) != "code"]
-    matched = match_keywords(
-        text,
-        text_keywords,
-        leet=settings.radar_match_leet,
-        fuzzy=settings.radar_match_fuzzy,
-        translit=settings.radar_match_translit,
-        merge_min_len=settings.radar_match_merge_min_len,
-    )
+    matched = _match_words(text, text_keywords)
+    if previous_text and matched:
+        old = set(_match_words(previous_text, matched))
+        matched = [kw for kw in matched if kw not in old]
 
     chat_id = message.chat.id
     if message.chat.username:
@@ -95,7 +117,12 @@ async def process_radar_message(
     variant_of: dict[str, str] = {}
     all_codes: list[str] = []
     for row in code_rows:
-        found = find_codes(text, parse_code_spec(row["keyword"]))[:_MAX_CODES_PER_MESSAGE]
+        lengths = parse_code_spec(row["keyword"])
+        found = find_codes(text, lengths)
+        if previous_text and found:
+            old_codes = set(find_codes(previous_text, lengths))
+            found = [c for c in found if c not in old_codes]
+        found = found[:_MAX_CODES_PER_MESSAGE]
         if found:
             code_hits[row["keyword"]] = found
             all_codes.extend(found)
@@ -188,13 +215,9 @@ async def process_radar_message(
     if not passing:
         return False
 
-    if message.date:
-        dt = message.date
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        ts = dt.astimezone(ZoneInfo(settings.radar_timezone)).strftime("%d-%m %H:%M")
-    else:
-        ts = "—"
+    ts = _local_ts(message.date)
+    if previous_text is not None:
+        ts += f" · ✏️ edited {_local_ts(message.edit_date)}"
     short_text = text[:500] + ("..." if len(text) > 500 else "")
 
     if message.chat.username and message.chat.title:
@@ -297,7 +320,12 @@ async def process_radar_message(
             }
             for kw in passing
         ]
-        queued = await queue_alert(msg_link, alert_body, reply_markup, log_entries)
+        # The queue keeps one alert per key. An edit's alert says something the
+        # original did not, so it must not be taken for a duplicate of it.
+        queue_key = msg_link
+        if previous_text is not None:
+            queue_key += "#edit:" + ",".join(passing_words + passing_codes)
+        queued = await queue_alert(queue_key, alert_body, reply_markup, log_entries)
         log.warning(
             "Radar alert not confirmed, %s: keywords=%s chat=%s author_id=%s msg=%s url=%s: %s",
             "queued for resend" if queued else "already queued",
@@ -309,11 +337,12 @@ async def process_radar_message(
             kw, chat_ref_str, author_id, text, msg_link, author_name, "sent", chat_db_id
         )
     log.info(
-        "Radar alert sent: keywords=%s chat=%s author_id=%s silent=%s variants=%s",
+        "Radar alert sent: keywords=%s chat=%s author_id=%s silent=%s edited=%s variants=%s",
         passing,
         chat_title,
         author_id,
         silent,
+        previous_text is not None,
         {c: variant_of[c] for c in passing_codes if c in variant_of},
     )
     return True

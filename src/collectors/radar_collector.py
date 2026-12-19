@@ -13,7 +13,7 @@ from src.db.radar import (
     get_radar_keywords,
     update_radar_last_message_at,
 )
-from src.radar.handlers import process_radar_message
+from src.radar.handlers import message_text, process_radar_message
 from src.radar.pending import flush_pending_alerts
 
 log = logging.getLogger(__name__)
@@ -37,22 +37,37 @@ async def _set_last_seen(entry_id: int, msg_id: int) -> None:
 _WARN_AFTER_FAILURES = 5
 _failures: dict[int, int] = {}
 
+# Text of each chat's recent messages as last polled, to notice an edit. An edit
+# date alone will not do: Telegram also bumps it for a mere reaction. Kept in
+# memory, so an edit made while the radar was down goes unnoticed.
+_texts: dict[int, dict[int, str]] = {}
 
-async def _fetch_new(row: aiosqlite.Row) -> list:
-    """Messages newer than the chat's last_seen, oldest first."""
+
+async def _fetch_new(row: aiosqlite.Row) -> tuple[list, list]:
+    """Messages newer than the chat's last_seen, oldest first, and the already
+    seen ones edited since the last poll as (message, previous text)."""
     keys = row.keys()
     chat_id = row["chat_id"] if "chat_id" in keys else None
     if chat_id is None:
-        return []
+        return [], []
     last_seen = row["last_seen_msg_id"] if "last_seen_msg_id" in keys else None
     limit = 5 if last_seen is None else 50
 
     new_messages = []
+    edited = []
+    known = _texts.get(chat_id, {})
+    texts: dict[int, str] = {}
     try:
+        # Reading on past last_seen is free: Telegram returns the whole page in
+        # one request either way.
         async for msg in userbot.get_chat_history(chat_id, limit=limit):
-            if last_seen is not None and msg.id <= last_seen:
-                break
-            new_messages.append(msg)
+            # A text that is gone has nothing to alert on; keeping the last one
+            # means its return is not mistaken for an edit.
+            texts[msg.id] = message_text(msg) or known.get(msg.id, "")
+            if last_seen is None or msg.id > last_seen:
+                new_messages.append(msg)
+            elif msg.id in known and known[msg.id] != texts[msg.id]:
+                edited.append((msg, known[msg.id]))
     except Exception as exc:
         failures = _failures.get(chat_id, 0) + 1
         _failures[chat_id] = failures
@@ -60,7 +75,8 @@ async def _fetch_new(row: aiosqlite.Row) -> list:
             logging.WARNING if failures == _WARN_AFTER_FAILURES else logging.INFO,
             "Radar poll failed for chat %s (%d in a row): %s", chat_id, failures, exc,
         )
-        return []
+        return [], []
+    _texts[chat_id] = texts
     failures = _failures.pop(chat_id, 0)
     if failures:
         log.info("Radar poll recovered for chat %s after %d failure(s)", chat_id, failures)
@@ -71,10 +87,12 @@ async def _fetch_new(row: aiosqlite.Row) -> list:
         if new_messages:
             await _set_last_seen(row["id"], max(m.id for m in new_messages))
             await update_radar_last_message_at(row["id"])
-        return []
+        return [], []
     if new_messages:
         log.debug("Radar: %d new message(s) in chat %s", len(new_messages), chat_id)
-    return list(reversed(new_messages))
+    if edited:
+        log.debug("Radar: %d edited message(s) in chat %s", len(edited), chat_id)
+    return list(reversed(new_messages)), edited
 
 
 async def _poll_cycle() -> None:
@@ -87,18 +105,21 @@ async def _poll_cycle() -> None:
     rules = await get_all_sender_rules()
 
     batches = []
+    queue = []
     for row in chats:
         if "status" in row.keys() and row["status"] != "active":
             continue
-        batches.append((row, await _fetch_new(row)))
+        new_messages, edited = await _fetch_new(row)
+        batches.append((row, new_messages))
+        queue.extend((msg.date, msg, row, None) for msg in new_messages)
+        queue.extend((msg.edit_date or msg.date, msg, row, old) for msg, old in edited)
 
     # A code reposted from the original chat into another lands in the same
     # cycle; processing chat by chat let whichever chat was polled first claim
     # it. In the order it was posted, the original wins.
-    queue = [(msg, row) for row, msgs in batches for msg in msgs]
-    queue.sort(key=lambda item: item[0].date)
+    queue.sort(key=lambda item: item[0])
     total_alerts = 0
-    for msg, row in queue:
+    for _, msg, row, previous_text in queue:
         try:
             if await process_radar_message(
                 msg,
@@ -107,6 +128,7 @@ async def _poll_cycle() -> None:
                 linked_kw_ids=links_by_chat.get(row["id"], set()),
                 modes=modes,
                 rules=rules,
+                previous_text=previous_text,
             ):
                 total_alerts += 1
         except Exception:

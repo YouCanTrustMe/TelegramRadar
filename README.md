@@ -17,6 +17,7 @@ own Telegram account and bot token, against its own database.
   one that reads more like a word (`TRC20`) arrives without sound
 - Alerts the admin over the Bot API with the matched keyword, author, link and an
   expandable quote of the message; codes render tap-to-copy
+- Notices edits to a chat's last 50 messages and alerts on what the edit added
 - Per keyword×chat sender filters: mute a sender, or alert only from an allowlist.
   Suppressed matches go to the quiet log and a weekly digest instead of pinging
 - An unconfirmed alert is parked and resent with backoff rather than lost

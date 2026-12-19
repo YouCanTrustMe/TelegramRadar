@@ -1,6 +1,7 @@
 """End-to-end shape of an alert: which keywords fire, what the body says, and
 what the log ends up holding — driven through process_radar_message itself."""
 import asyncio
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -11,11 +12,13 @@ from src.db.base import init_db
 from src.db.radar import (
     add_radar_chat,
     add_radar_keyword,
+    get_due_pending_alerts,
     get_radar_chats,
     get_radar_keywords,
     get_recent_radar_alerts,
     link_keyword_chat,
 )
+from src.dispatcher.sender import SendFailed
 from src.radar import handlers
 
 
@@ -59,6 +62,7 @@ def _message(text, msg_id=100):
         caption=None,
         date=datetime(2026, 8, 28, 12, 0, tzinfo=timezone.utc),
         chat=SimpleNamespace(id=-1001234567890, username="keydropchat", title="Key-Drop"),
+        edit_date=None,
         from_user=SimpleNamespace(id=555, first_name="Ann", last_name=None, username="ann"),
         sender_chat=None,
         is_automatic_forward=False,
@@ -310,3 +314,68 @@ def test_a_doubtful_code_arrives_without_sound(db, sent):
     run(scenario())
     # A real code or a watched word in the same message still rings.
     assert [c["disable_notification"] for c in sent] == [True, False, False]
+
+
+def test_an_edit_alerts_only_on_what_it_added(db, sent):
+    async def scenario():
+        chat_row, kw_rows, linked = await _setup([("code:5", "code"), ("кейс", "text"), ("участь", "text")])
+
+        async def edit(old, new):
+            return await handlers.process_radar_message(
+                _message(new), chat_row, keywords=kw_rows, linked_kw_ids=linked, previous_text=old
+            )
+
+        assert await edit("новий кейс", "новий кейс!!") is False
+        assert await edit("8U6LH", "8U6LH go go") is False
+        assert await edit("новий кейс", "новий кейс K7VSQ") is True
+        assert await edit("новий кейс", "новий кейс, бери участь") is True
+        # A post published as a bare photo and captioned later.
+        assert await edit("", "кейс") is True
+
+    run(scenario())
+    assert [c["text"].split("\n", 1)[0] for c in sent] == [
+        "🔑 <code>K7VSQ</code>", "🔍 <b>участь</b>", "🔍 <b>кейс</b>",
+    ]
+    assert all("✏️ edited" in c["text"] for c in sent)
+
+
+def test_a_new_message_is_not_marked_as_edited(db, sent):
+    assert run(_process("новий кейс", [("кейс", "text")]))
+    assert "edited" not in sent[0]["text"]
+
+
+def test_an_edit_is_queued_beside_the_undelivered_original(db, monkeypatch):
+    """The queue holds one alert per message, and a code counts as spent before
+    delivery: dropping the edit's alert here would lose its code for good."""
+    async def down(*args, **kwargs):
+        raise SendFailed("down")
+
+    monkeypatch.setattr(handlers, "send_to", down)
+
+    async def scenario():
+        chat_row, kw_rows, linked = await _setup([("code:5", "code"), ("кейс", "text")])
+        for text, old in (("кейс", None), ("кейс K7VSQ", "кейс"), ("кейс K7VSQ", "кейс")):
+            await handlers.process_radar_message(
+                _message(text), chat_row, keywords=kw_rows, linked_kw_ids=linked, previous_text=old
+            )
+        return await get_due_pending_alerts()
+
+    rows = run(scenario())
+    assert ["K7VSQ" in r["body"] for r in rows] == [False, True]
+    assert all(
+        e["message_url"] == "https://t.me/keydropchat/100"
+        for r in rows for e in json.loads(r["log_payload"])
+    )
+
+
+def test_an_edited_alert_shows_when_the_edit_was_made(db, sent):
+    async def scenario():
+        chat_row, kw_rows, linked = await _setup([("code:5", "code")])
+        message = _message("K7VSQ")
+        message.edit_date = datetime(2026, 8, 30, 7, 5, tzinfo=timezone.utc)
+        await handlers.process_radar_message(
+            message, chat_row, keywords=kw_rows, linked_kw_ids=linked, previous_text="soon"
+        )
+
+    run(scenario())
+    assert "🕒 28-08 14:00 · ✏️ edited 30-08 09:05\n" in sent[0]["text"]

@@ -32,6 +32,7 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "radar.db"))
     run(init_db())
     monkeypatch.setattr(radar_collector, "_failures", {})
+    monkeypatch.setattr(radar_collector, "_texts", {})
 
 
 @pytest.fixture
@@ -59,8 +60,11 @@ def _history(monkeypatch, history):
     monkeypatch.setattr(radar_collector.userbot, "get_chat_history", get_chat_history)
 
 
-def _msg(msg_id, hh, mm, ss):
-    return SimpleNamespace(id=msg_id, date=datetime(2026, 9, 14, hh, mm, ss, tzinfo=timezone.utc))
+def _msg(msg_id, hh, mm, ss, text="", edited=None):
+    return SimpleNamespace(
+        id=msg_id, text=text, caption=None, edit_date=edited,
+        date=datetime(2026, 9, 14, hh, mm, ss, tzinfo=timezone.utc),
+    )
 
 
 async def _chats(*refs):
@@ -116,3 +120,89 @@ def test_one_failed_poll_is_not_a_warning_but_a_run_of_them_is(db, monkeypatch, 
             assert len(warnings()) == 1
 
     run(scenario())
+
+
+def test_only_a_changed_text_is_processed_again(db, monkeypatch):
+    calls = []
+
+    async def process(msg, row, *, previous_text, **kwargs):
+        calls.append((msg.id, previous_text))
+        return False
+
+    monkeypatch.setattr(radar_collector, "process_radar_message", process)
+    later = datetime(2026, 9, 14, 9, 0, tzinfo=timezone.utc)
+
+    async def scenario():
+        await _chats("@keydropchat")
+
+        async def poll(*messages):
+            calls.clear()
+            _history(monkeypatch, {-1000: list(messages)})
+            await radar_collector._poll_cycle()
+            return list(calls)
+
+        # Older than last_seen and never read before: nothing to compare with.
+        assert await poll(_msg(2, 7, 0, 0, "soon"), _msg(1, 6, 0, 0, "old")) == [(2, None)]
+        # A reaction bumps edit_date and leaves the text alone.
+        assert await poll(_msg(2, 7, 0, 0, "soon", later), _msg(1, 6, 0, 0, "old")) == []
+        assert await poll(_msg(2, 7, 0, 0, "soon K7VSQ", later)) == [(2, "soon")]
+        assert await poll(_msg(2, 7, 0, 0, "soon K7VSQ", later)) == []
+
+    run(scenario())
+
+
+def test_a_failed_poll_does_not_lose_an_edit(db, monkeypatch, processed):
+    async def scenario():
+        await _chats("@keydropchat")
+        for history in ([_msg(2, 7, 0, 0, "soon")], RuntimeError("500"), [_msg(2, 7, 0, 0, "now")]):
+            _history(monkeypatch, {-1000: history})
+            await radar_collector._poll_cycle()
+
+    run(scenario())
+    assert processed == [("@keydropchat", 2), ("@keydropchat", 2)]
+
+
+def test_a_code_added_by_an_edit_waits_its_turn(db, monkeypatch, processed):
+    """An edited post is as old as its edit, not as its first version, or it
+    would claim a code somebody else posted first."""
+    edited_at = datetime(2026, 9, 14, 8, 30, tzinfo=timezone.utc)
+
+    async def scenario():
+        await _chats("@late", "@first")
+        _history(monkeypatch, {-1000: [_msg(2, 7, 0, 0, "soon")], -1001: []})
+        await radar_collector._poll_cycle()
+        processed.clear()
+        _history(monkeypatch, {
+            -1000: [_msg(2, 7, 0, 0, "K7VSQ", edited_at)], -1001: [_msg(5, 8, 0, 0, "K7VSQ")],
+        })
+        await radar_collector._poll_cycle()
+
+    run(scenario())
+    assert processed == [("@first", 5), ("@late", 2)]
+
+
+def test_a_text_that_vanishes_and_returns_is_not_an_edit(db, monkeypatch, processed):
+    async def scenario():
+        await _chats("@keydropchat")
+        for text in ("кейс", "", "кейс"):
+            _history(monkeypatch, {-1000: [_msg(2, 7, 0, 0, text)]})
+            await radar_collector._poll_cycle()
+
+    run(scenario())
+    assert processed == [("@keydropchat", 2)]
+
+
+def test_a_message_that_became_empty_does_not_break_the_cycle(db, monkeypatch, processed):
+    """Pyrogram hands a deleted message over with no text and no dates at all."""
+    gone = SimpleNamespace(id=2, text=None, caption=None, date=None, edit_date=None)
+
+    async def scenario():
+        await _chats("@keydropchat")
+        _history(monkeypatch, {-1000: [_msg(2, 7, 0, 0, "soon")]})
+        await radar_collector._poll_cycle()
+        processed.clear()
+        _history(monkeypatch, {-1000: [_msg(3, 8, 0, 0, "K7VSQ"), gone]})
+        await radar_collector._poll_cycle()
+
+    run(scenario())
+    assert processed == [("@keydropchat", 3)]
