@@ -13,7 +13,7 @@ from pyrogram.errors import (
     UsernameNotOccupied,
 )
 
-from src.collectors.userbot import userbot
+from src.collectors.userbot import report_if_logged_out, userbot
 from src.db.radar import (
     adopt_alert_log_history,
     get_radar_chats,
@@ -35,7 +35,8 @@ async def verify_radar_chats() -> None:
     try:
         me = await userbot.get_me()
     except Exception as exc:
-        log.warning("Radar verify: get_me() failed, skipping this run: %s", exc)
+        level = logging.INFO if await report_if_logged_out(exc) else logging.WARNING
+        log.log(level, "Radar verify: get_me() failed, skipping this run: %s", exc)
         return
     for idx, row in enumerate(chats):
         if idx:

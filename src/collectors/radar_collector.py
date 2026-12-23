@@ -3,7 +3,7 @@ import logging
 
 import aiosqlite
 
-from src.collectors.userbot import userbot
+from src.collectors.userbot import note_logged_in, report_if_logged_out, userbot
 from src.db.base import get_db
 from src.db.radar import (
     get_all_sender_rules,
@@ -71,11 +71,13 @@ async def _fetch_new(row: aiosqlite.Row) -> tuple[list, list]:
     except Exception as exc:
         failures = _failures.get(chat_id, 0) + 1
         _failures[chat_id] = failures
+        logged_out = await report_if_logged_out(exc)
         log.log(
-            logging.WARNING if failures == _WARN_AFTER_FAILURES else logging.INFO,
+            logging.WARNING if failures == _WARN_AFTER_FAILURES and not logged_out else logging.INFO,
             "Radar poll failed for chat %s (%d in a row): %s", chat_id, failures, exc,
         )
         return [], []
+    note_logged_in()
     _texts[chat_id] = texts
     failures = _failures.pop(chat_id, 0)
     if failures:
